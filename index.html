@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PDF to Audiobook</title>
+    <style>
+      :root {
+        --bg: #0b1020;
+        --panel: #121933;
+        --text: #eef2ff;
+        --muted: #9ea7c8;
+        --accent: #6ea8fe;
+        --ok: #4dd4ac;
+        --warn: #ffd166;
+        --error: #ff6b6b;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+        background: radial-gradient(circle at top, #162048, var(--bg));
+        color: var(--text);
+        min-height: 100vh;
+      }
+      .wrap {
+        width: min(920px, 92vw);
+        margin: 40px auto;
+      }
+      .card {
+        background: linear-gradient(180deg, #161f3f, var(--panel));
+        border: 1px solid #27345f;
+        border-radius: 14px;
+        padding: 22px;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+      }
+      h1 { margin: 0 0 8px; font-size: 1.65rem; }
+      .sub { color: var(--muted); margin: 0 0 20px; }
+      .grid {
+        display: grid;
+        gap: 12px;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      }
+      .field { display: flex; flex-direction: column; gap: 6px; }
+      label { color: #cfd6f7; font-size: 0.92rem; }
+      input, select, button {
+        border-radius: 10px;
+        border: 1px solid #32457a;
+        background: #0f1735;
+        color: var(--text);
+        font-size: 0.95rem;
+        padding: 10px 12px;
+      }
+      button {
+        background: linear-gradient(180deg, #2f63d9, #2650b0);
+        border-color: #3b63c1;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button:disabled { cursor: not-allowed; opacity: 0.6; }
+      .actions { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; }
+      .status {
+        margin-top: 16px;
+        padding: 12px;
+        border-radius: 10px;
+        background: #0f1732;
+        border: 1px solid #2f3e6d;
+        color: var(--muted);
+      }
+      .status strong { color: #d8e0ff; }
+      .progress {
+        margin-top: 8px;
+        width: 100%;
+        height: 10px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: #0a1025;
+        border: 1px solid #263765;
+      }
+      .bar {
+        width: 0;
+        height: 100%;
+        background: linear-gradient(90deg, #38c9bd, #65a4ff);
+        transition: width 0.35s ease;
+      }
+      .ok { color: var(--ok); }
+      .warn { color: var(--warn); }
+      .error { color: var(--error); }
+      .download {
+        display: none;
+        margin-top: 12px;
+        color: #fff;
+      }
+      code {
+        background: #101938;
+        border: 1px solid #2d3c69;
+        color: #c9d4ff;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      .note {
+        margin-top: 14px;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <section class="card">
+        <h1>PDF → AI Audiobook (MP3)</h1>
+        <p class="sub">Single-file HTML client for upload, async job tracking, and MP3 download.</p>
+
+        <form id="jobForm">
+          <div class="grid">
+            <div class="field">
+              <label for="pdf">PDF file</label>
+              <input id="pdf" name="pdf" type="file" accept="application/pdf" required />
+            </div>
+
+            <div class="field">
+              <label for="voice">Narrator voice</label>
+              <select id="voice" name="voice">
+                <option value="alloy">alloy</option>
+                <option value="verse">verse</option>
+                <option value="sage">sage</option>
+                <option value="aria">aria</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="style">Style preset</label>
+              <select id="style" name="style">
+                <option value="calm">Calm narration</option>
+                <option value="dramatic">Dramatic storytelling</option>
+                <option value="neutral">Educational / neutral</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="apiBase">API base URL</label>
+              <input id="apiBase" name="apiBase" type="url" value="http://localhost:8000" required />
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="submitBtn" type="submit">Create audiobook</button>
+            <button id="resetBtn" type="button">Reset</button>
+          </div>
+        </form>
+
+        <div class="status" id="statusBox">
+          <strong>Status:</strong> waiting for upload
+          <div class="progress"><div class="bar" id="progressBar"></div></div>
+          <div id="detail" class="note">Expected endpoints: <code>POST /api/jobs</code>, <code>GET /api/jobs/{id}</code>, <code>GET /api/jobs/{id}/download</code></div>
+        </div>
+
+        <a id="downloadLink" class="download" href="#" download>⬇ Download audiobook MP3</a>
+      </section>
+    </main>
+
+    <script>
+      const form = document.getElementById('jobForm');
+      const submitBtn = document.getElementById('submitBtn');
+      const resetBtn = document.getElementById('resetBtn');
+      const statusBox = document.getElementById('statusBox');
+      const detail = document.getElementById('detail');
+      const progressBar = document.getElementById('progressBar');
+      const downloadLink = document.getElementById('downloadLink');
+
+      let pollHandle = null;
+
+      const setStatus = (message, cls = '') => {
+        statusBox.querySelector('strong').nextSibling.textContent = ` ${message}`;
+        statusBox.classList.remove('ok', 'warn', 'error');
+        if (cls) statusBox.classList.add(cls);
+      };
+
+      const setProgress = (value) => {
+        const pct = Math.max(0, Math.min(100, Number(value || 0)));
+        progressBar.style.width = `${pct}%`;
+      };
+
+      const stopPolling = () => {
+        if (pollHandle) {
+          clearInterval(pollHandle);
+          pollHandle = null;
+        }
+      };
+
+      const resetUI = () => {
+        stopPolling();
+        setStatus('waiting for upload');
+        setProgress(0);
+        detail.textContent = 'Expected endpoints: POST /api/jobs, GET /api/jobs/{id}, GET /api/jobs/{id}/download';
+        downloadLink.style.display = 'none';
+        downloadLink.removeAttribute('href');
+        submitBtn.disabled = false;
+      };
+
+      const pollJob = (apiBase, jobId) => {
+        const poll = async () => {
+          try {
+            const res = await fetch(`${apiBase}/api/jobs/${jobId}`);
+            if (!res.ok) throw new Error(`status endpoint returned ${res.status}`);
+
+            const job = await res.json();
+            setStatus(job.status || 'processing');
+            setProgress(job.progress ?? 0);
+            detail.textContent = job.message || 'Processing...';
+
+            if (job.status === 'completed') {
+              stopPolling();
+              submitBtn.disabled = false;
+              const downloadUrl = job.download_url || `${apiBase}/api/jobs/${jobId}/download`;
+              downloadLink.href = downloadUrl;
+              downloadLink.style.display = 'inline-block';
+              setStatus('completed', 'ok');
+              detail.textContent = 'Your audiobook is ready.';
+            } else if (job.status === 'failed') {
+              stopPolling();
+              submitBtn.disabled = false;
+              setStatus('failed', 'error');
+              detail.textContent = job.error || 'Job failed. Please check backend logs.';
+            }
+          } catch (err) {
+            stopPolling();
+            submitBtn.disabled = false;
+            setStatus('error', 'error');
+            detail.textContent = `Could not read job status: ${err.message}`;
+          }
+        };
+
+        poll();
+        pollHandle = setInterval(poll, 2500);
+      };
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        stopPolling();
+        downloadLink.style.display = 'none';
+
+        const pdfInput = document.getElementById('pdf');
+        const apiBase = document.getElementById('apiBase').value.replace(/\/$/, '');
+        const voice = document.getElementById('voice').value;
+        const style = document.getElementById('style').value;
+
+        if (!pdfInput.files.length) {
+          setStatus('no file selected', 'warn');
+          detail.textContent = 'Choose a PDF file first.';
+          return;
+        }
+
+        try {
+          submitBtn.disabled = true;
+          setStatus('uploading');
+          detail.textContent = 'Sending PDF to backend...';
+          setProgress(5);
+
+          const body = new FormData();
+          body.append('file', pdfInput.files[0]);
+          body.append('voice', voice);
+          body.append('style', style);
+
+          const res = await fetch(`${apiBase}/api/jobs`, { method: 'POST', body });
+          if (!res.ok) throw new Error(`upload endpoint returned ${res.status}`);
+
+          const data = await res.json();
+          const jobId = data.job_id || data.id;
+          if (!jobId) throw new Error('missing job_id in response');
+
+          setStatus('queued');
+          detail.textContent = `Job ${jobId} created. Processing started...`;
+          setProgress(10);
+          pollJob(apiBase, jobId);
+        } catch (err) {
+          submitBtn.disabled = false;
+          setStatus('error', 'error');
+          detail.textContent = `Failed to create job: ${err.message}`;
+        }
+      });
+
+      resetBtn.addEventListener('click', () => {
+        form.reset();
+        document.getElementById('apiBase').value = 'http://localhost:8000';
+        resetUI();
+      });
+    </script>
+  </body>
+</html>
